@@ -1,0 +1,22 @@
+# Secretos y credenciales
+.env
+credentials.json
+token.json
+*.key
+*.pem
+
+# Entorno virtual y caché de Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Archivos de datos locales y descargas
+output/
+papers/
+*.pdf
+
+# Documentación privada (no subir a repositorio público)
+docs/03_REVISAR_Y_MEJORAS.md
+docs/BITACORA.md
