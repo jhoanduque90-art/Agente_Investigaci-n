@@ -17,4 +17,4 @@
 
 | Fecha | Modelo / Entorno | Casos pasados | Fallos | Notas |
 | :--- | :--- | :---: | :---: | :--- |
-| 2026-12-07 | Simulado (`MockLLM` + `httpx.MockTransport`) | 11 / 11 (`pytest`) | 0 | Cubre `EVAL-01` a `EVAL-08` + validación, descarga y reporte CSV por lotes (`test_batch.py`). |
+| 2026-12-07 | Simulado (`MockLLM` + `httpx.MockTransport`) | 13 / 13 (`pytest`) | 0 | Cubre `EVAL-01` a `EVAL-08` + lotes y parser BibTeX `.bib` con llaves anidadas, duplicados y entradas sin DOI (`test_batch.py`). |

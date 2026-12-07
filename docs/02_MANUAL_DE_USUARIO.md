@@ -37,7 +37,7 @@
      ```
 
 ## 3. Uso básico
-- **En la web (`app.py`)**: pega una lista de DOIs (o sube un `.txt`/`.csv`), haz clic en **1. Validar Open Access**, revisa la tabla y pulsa **2. Confirmar y descargar**. Al final verás el resumen exacto y podrás descargar el archivo `resumen_lote_*.csv` (también guardado en `output/`).
+- **En la web (`app.py`)**: sube tu archivo **`.bib` de LaTeX/Overleaf** (o un `.txt`/`.csv`, o pega DOIs/entradas BibTeX en la caja), haz clic en **1. Validar Open Access**, revisa la tabla (incluye la columna `Clave LaTeX` y marca qué referencias no traían DOI en el `.bib`) y pulsa **2. Confirmar y descargar**. Al final verás el resumen exacto y podrás descargar `resumen_lote_*.csv`.
 - **En la terminal (`main.py`)**: pega uno o varios DOIs, espera la validación y responde **`sí`** o **`confirmo`** para descargar. Comandos útiles: `/nuevo`, `/salir`.
 
 ## 4. Problemas comunes

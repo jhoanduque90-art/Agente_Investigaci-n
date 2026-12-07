@@ -284,24 +284,73 @@ class ResearchToolkit:
         return "PDFs en carpeta de salida:\n" + "\n".join(f"- {name}" for name in pdfs)
 
     def check_batch(self, raw_text: str) -> list["BatchItemResult"]:
-        """Valida múltiples DOIs pegados en texto libre y retorna resultados estructurados."""
-        candidates = extract_candidates_from_text(raw_text)
+        """Valida múltiples DOIs (texto libre o formato BibTeX .bib) y retorna resultados."""
+        bib_entries, remaining_text = parse_bibtex_and_remainder(raw_text)
+        plain_candidates = extract_candidates_from_text(remaining_text)
+
         results: list[BatchItemResult] = []
-        for raw in candidates:
+        seen_dois: set[str] = set()
+        seen_no_doi_keys: set[str] = set()
+
+        # 1. Procesar entradas BibTeX (.bib)
+        for entry in bib_entries:
+            if not entry.raw_doi:
+                key_id = entry.cite_key.lower()
+                if key_id in seen_no_doi_keys:
+                    continue
+                seen_no_doi_keys.add(key_id)
+                results.append(
+                    BatchItemResult(
+                        raw_input=entry.cite_key,
+                        normalized_doi="",
+                        status="NO_DOI",
+                        cite_key=entry.cite_key,
+                        title=entry.title,
+                        year=entry.year,
+                        source="BibTeX",
+                        detail=(
+                            f"SIN DOI EN .BIB: La referencia '{entry.cite_key}' "
+                            f"(@{entry.entry_type}) no tiene campo doi."
+                        ),
+                    )
+                )
+                continue
+
+            normalized = normalize_doi(entry.raw_doi)
+            dedup_key = (normalized or entry.raw_doi).lower()
+            if dedup_key in seen_dois:
+                continue
+            seen_dois.add(dedup_key)
+
+            msg = self.check_open_access(entry.raw_doi)
+            meta = self._verified_cache.get(normalized) if normalized else None
+            status = _classify_check_message(normalized, msg)
+
+            results.append(
+                BatchItemResult(
+                    raw_input=entry.raw_doi,
+                    normalized_doi=normalized or "",
+                    status=status,
+                    cite_key=entry.cite_key,
+                    title=(meta.title if meta and meta.title != "Sin título" else entry.title) or (meta.title if meta else ""),
+                    year=(meta.year if meta and meta.year != "sin_anio" else entry.year) or (meta.year if meta else ""),
+                    license_name=meta.license_name if meta else "",
+                    source=meta.source if meta else "BibTeX",
+                    detail=msg,
+                )
+            )
+
+        # 2. Procesar DOIs sueltos en texto plano / CSV
+        for raw in plain_candidates:
             normalized = normalize_doi(raw)
+            dedup_key = (normalized or raw).lower()
+            if dedup_key in seen_dois:
+                continue
+            seen_dois.add(dedup_key)
+
             msg = self.check_open_access(raw)
             meta = self._verified_cache.get(normalized) if normalized else None
-
-            if not normalized:
-                status = "INVALID"
-            elif msg.startswith("OPEN ACCESS DISPONIBLE"):
-                status = "OPEN_ACCESS"
-            elif msg.startswith("NO OPEN ACCESS"):
-                status = "CLOSED"
-            elif msg.startswith("NO ENCONTRADO"):
-                status = "NOT_FOUND"
-            else:
-                status = "ERROR"
+            status = _classify_check_message(normalized, msg)
 
             results.append(
                 BatchItemResult(
@@ -318,9 +367,13 @@ class ResearchToolkit:
         return results
 
     def download_batch(
-        self, dois: list[str], confirm_download: bool = False
+        self,
+        dois: list[str],
+        confirm_download: bool = False,
+        cite_keys_by_doi: dict[str, str] | None = None,
     ) -> list["BatchItemResult"]:
         """Descarga un lote de DOIs previamente confirmados y retorna el resumen exacto."""
+        key_map = cite_keys_by_doi or {}
         results: list[BatchItemResult] = []
         for raw in dois:
             normalized = normalize_doi(raw) or raw
@@ -344,6 +397,7 @@ class ResearchToolkit:
                     raw_input=raw,
                     normalized_doi=normalized,
                     status=status,
+                    cite_key=key_map.get(normalized, ""),
                     title=meta.title if meta else "",
                     year=meta.year if meta else "",
                     license_name=meta.license_name if meta else "",
@@ -355,19 +409,174 @@ class ResearchToolkit:
         return results
 
 
+def _classify_check_message(normalized: str | None, msg: str) -> str:
+    if not normalized:
+        return "INVALID"
+    if msg.startswith("OPEN ACCESS DISPONIBLE"):
+        return "OPEN_ACCESS"
+    if msg.startswith("NO OPEN ACCESS"):
+        return "CLOSED"
+    if msg.startswith("NO ENCONTRADO"):
+        return "NOT_FOUND"
+    return "ERROR"
+
+
+@dataclass
+class BibEntry:
+    """Entrada extraída de un archivo BibTeX (.bib)."""
+
+    entry_type: str
+    cite_key: str
+    raw_doi: str = ""
+    title: str = ""
+    year: str = ""
+
+
 @dataclass
 class BatchItemResult:
-    """Resultado estructurado de un DOI dentro de un procesamiento por lote."""
+    """Resultado estructurado de un DOI o referencia BibTeX dentro de un lote."""
 
     raw_input: str
     normalized_doi: str
     status: str
+    cite_key: str = ""
     title: str = ""
     year: str = ""
     license_name: str = ""
     source: str = ""
     detail: str = ""
     file_path: str = ""
+
+
+_BIB_HEADER_RE = re.compile(r"@([A-Za-z]+)\s*\{")
+_BIB_FIELD_RE = re.compile(r"([A-Za-z0-9_:-]+)\s*=\s*")
+
+
+def _clean_bib_value(val: str) -> str:
+    """Limpia saltos de línea y llaves externas redundantes de un campo BibTeX."""
+    collapsed = re.sub(r"\s+", " ", val).strip()
+    while len(collapsed) >= 2 and collapsed.startswith("{") and collapsed.endswith("}"):
+        collapsed = collapsed[1:-1].strip()
+    return collapsed
+
+
+def _parse_bib_fields(body: str) -> dict[str, str]:
+    """Extrae campos clave=valor respetando llaves anidadas de LaTeX."""
+    fields: dict[str, str] = {}
+    pos = 0
+    length = len(body)
+
+    while pos < length:
+        match = _BIB_FIELD_RE.search(body, pos)
+        if not match:
+            break
+        field_name = match.group(1).strip().lower()
+        idx = match.end()
+        if idx >= length:
+            break
+
+        char = body[idx]
+        if char == "{":
+            depth = 1
+            start = idx + 1
+            idx += 1
+            while idx < length and depth > 0:
+                if body[idx] == "{":
+                    depth += 1
+                elif body[idx] == "}":
+                    depth -= 1
+                idx += 1
+            raw_val = body[start : idx - 1] if depth == 0 else body[start:idx]
+            pos = idx
+        elif char == '"':
+            start = idx + 1
+            idx += 1
+            while idx < length:
+                if body[idx] == '"' and body[idx - 1] != "\\":
+                    break
+                idx += 1
+            raw_val = body[start:idx]
+            pos = idx + 1
+        else:
+            start = idx
+            while idx < length and body[idx] not in ",\r\n":
+                idx += 1
+            raw_val = body[start:idx]
+            pos = idx + 1
+
+        fields[field_name] = _clean_bib_value(raw_val)
+
+    return fields
+
+
+def parse_bibtex_and_remainder(raw_text: str) -> tuple[list[BibEntry], str]:
+    """Extrae entradas BibTeX (@article{...}, @book{...}, etc.) y devuelve el texto restante."""
+    if not raw_text or "@" not in raw_text:
+        return [], raw_text or ""
+
+    uncommented = "\n".join(
+        line for line in raw_text.splitlines() if not line.lstrip().startswith("%")
+    )
+
+    entries: list[BibEntry] = []
+    consumed_spans: list[tuple[int, int]] = []
+    search_pos = 0
+    length = len(uncommented)
+
+    while search_pos < length:
+        match = _BIB_HEADER_RE.search(uncommented, search_pos)
+        if not match:
+            break
+
+        entry_type = match.group(1).lower()
+        brace_start = match.end() - 1
+        idx = match.end()
+        depth = 1
+        while idx < length and depth > 0:
+            if uncommented[idx] == "{":
+                depth += 1
+            elif uncommented[idx] == "}":
+                depth -= 1
+            idx += 1
+
+        if depth != 0:
+            break
+
+        consumed_spans.append((match.start(), idx))
+        search_pos = idx
+
+        if entry_type in {"comment", "preamble", "string"}:
+            continue
+
+        inner = uncommented[brace_start + 1 : idx - 1].strip()
+        comma_pos = inner.find(",")
+        if comma_pos == -1:
+            continue
+
+        cite_key = inner[:comma_pos].strip()
+        fields_body = inner[comma_pos + 1 :]
+        fields = _parse_bib_fields(fields_body)
+
+        entries.append(
+            BibEntry(
+                entry_type=entry_type,
+                cite_key=cite_key,
+                raw_doi=fields.get("doi", "").strip(),
+                title=fields.get("title", "").strip(),
+                year=fields.get("year", "").strip(),
+            )
+        )
+
+    if not consumed_spans:
+        return [], raw_text
+
+    remainder_parts: list[str] = []
+    prev_end = 0
+    for start, end in consumed_spans:
+        remainder_parts.append(uncommented[prev_end:start])
+        prev_end = end
+    remainder_parts.append(uncommented[prev_end:])
+    return entries, "\n".join(remainder_parts)
 
 
 def extract_candidates_from_text(raw_text: str) -> list[str]:
@@ -395,6 +604,7 @@ def summarize_batch_results(results: list[BatchItemResult]) -> dict[str, int]:
         "OPEN_ACCESS": 0,
         "CLOSED": 0,
         "NOT_FOUND": 0,
+        "NO_DOI": 0,
         "INVALID": 0,
         "DOWNLOADED": 0,
         "SKIPPED_EXISTS": 0,
@@ -416,11 +626,14 @@ def save_batch_report_csv(results: list[BatchItemResult], output_dir: Path) -> P
 
     with report_path.open("w", newline="", encoding="utf-8-sig") as fh:
         writer = csv.writer(fh)
-        writer.writerow(["doi", "estado", "titulo", "anio", "licencia", "fuente", "archivo", "detalle"])
+        writer.writerow(
+            ["clave_latex", "doi", "estado", "titulo", "anio", "licencia", "fuente", "archivo", "detalle"]
+        )
         for item in results:
             writer.writerow(
                 [
-                    item.normalized_doi or item.raw_input,
+                    item.cite_key,
+                    item.normalized_doi or ("" if item.status == "NO_DOI" else item.raw_input),
                     item.status,
                     item.title,
                     item.year,

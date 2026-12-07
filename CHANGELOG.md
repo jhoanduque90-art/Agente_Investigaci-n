@@ -2,6 +2,14 @@
 
 Todos los cambios relevantes de código, **prompt** y **modelo** se registran aquí.
 
+## [0.3.0] - 2026-12-07
+
+### Añadido
+- Soporte nativo para archivos **BibTeX (`.bib`)** de LaTeX/Overleaf en `doi_tools.py` (`parse_bibtex_and_remainder`) y en el front web `app.py`:
+  - Maneja llaves anidadas de LaTeX (`{{...}}`, `{\`{e}}`), títulos multilínea, comentarios `%`, campos `doi` / `DOI` con o sin URL y entradas duplicadas.
+  - Identifica referencias sin campo `doi` (libros clásicos, tesis, reportes técnicos) con el estado `NO_DOI` (`Sin DOI en .bib`) sin hacer llamadas HTTP innecesarias.
+  - Conserva la `Clave LaTeX` (`cite_key`) en la tabla y en el CSV exportado (`clave_latex`).
+
 ## [0.2.0] - 2026-12-07
 
 ### Añadido
