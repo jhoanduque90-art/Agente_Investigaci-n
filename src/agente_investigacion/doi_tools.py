@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
+import csv
 from pathlib import Path
 import re
 from typing import Any
@@ -280,3 +282,152 @@ class ResearchToolkit:
         if not pdfs:
             return f"No hay PDFs descargados en '{self.output_dir}'."
         return "PDFs en carpeta de salida:\n" + "\n".join(f"- {name}" for name in pdfs)
+
+    def check_batch(self, raw_text: str) -> list["BatchItemResult"]:
+        """Valida múltiples DOIs pegados en texto libre y retorna resultados estructurados."""
+        candidates = extract_candidates_from_text(raw_text)
+        results: list[BatchItemResult] = []
+        for raw in candidates:
+            normalized = normalize_doi(raw)
+            msg = self.check_open_access(raw)
+            meta = self._verified_cache.get(normalized) if normalized else None
+
+            if not normalized:
+                status = "INVALID"
+            elif msg.startswith("OPEN ACCESS DISPONIBLE"):
+                status = "OPEN_ACCESS"
+            elif msg.startswith("NO OPEN ACCESS"):
+                status = "CLOSED"
+            elif msg.startswith("NO ENCONTRADO"):
+                status = "NOT_FOUND"
+            else:
+                status = "ERROR"
+
+            results.append(
+                BatchItemResult(
+                    raw_input=raw,
+                    normalized_doi=normalized or "",
+                    status=status,
+                    title=meta.title if meta else "",
+                    year=meta.year if meta else "",
+                    license_name=meta.license_name if meta else "",
+                    source=meta.source if meta else "",
+                    detail=msg,
+                )
+            )
+        return results
+
+    def download_batch(
+        self, dois: list[str], confirm_download: bool = False
+    ) -> list["BatchItemResult"]:
+        """Descarga un lote de DOIs previamente confirmados y retorna el resumen exacto."""
+        results: list[BatchItemResult] = []
+        for raw in dois:
+            normalized = normalize_doi(raw) or raw
+            meta = self._verified_cache.get(normalized)
+            msg = self.download_open_access_pdf(normalized, confirm_download=confirm_download)
+
+            file_path = ""
+            if msg.startswith("DESCARGADO OK:"):
+                status = "DOWNLOADED"
+                file_path = msg.split("'", 2)[1] if "'" in msg else ""
+            elif msg.startswith("OMITIDO (ya existe):"):
+                status = "SKIPPED_EXISTS"
+                file_path = msg.split("'", 2)[1] if "'" in msg else ""
+            elif msg.startswith("BLOQUEADO POR SEGURIDAD"):
+                status = "BLOCKED"
+            else:
+                status = "ERROR"
+
+            results.append(
+                BatchItemResult(
+                    raw_input=raw,
+                    normalized_doi=normalized,
+                    status=status,
+                    title=meta.title if meta else "",
+                    year=meta.year if meta else "",
+                    license_name=meta.license_name if meta else "",
+                    source=meta.source if meta else "",
+                    detail=msg,
+                    file_path=file_path,
+                )
+            )
+        return results
+
+
+@dataclass
+class BatchItemResult:
+    """Resultado estructurado de un DOI dentro de un procesamiento por lote."""
+
+    raw_input: str
+    normalized_doi: str
+    status: str
+    title: str = ""
+    year: str = ""
+    license_name: str = ""
+    source: str = ""
+    detail: str = ""
+    file_path: str = ""
+
+
+def extract_candidates_from_text(raw_text: str) -> list[str]:
+    """Separa entradas de DOIs desde texto libre (saltos de línea, comas, espacios) sin duplicados."""
+    if not raw_text:
+        return []
+    tokens = re.split(r"[\s,;]+", raw_text.strip())
+    seen: set[str] = set()
+    candidates: list[str] = []
+    for token in tokens:
+        cleaned = token.strip()
+        if not cleaned:
+            continue
+        key = (normalize_doi(cleaned) or cleaned).lower()
+        if key not in seen:
+            seen.add(key)
+            candidates.append(cleaned)
+    return candidates
+
+
+def summarize_batch_results(results: list[BatchItemResult]) -> dict[str, int]:
+    """Calcula conteos exactos por estado en código Python."""
+    counts: dict[str, int] = {
+        "total": len(results),
+        "OPEN_ACCESS": 0,
+        "CLOSED": 0,
+        "NOT_FOUND": 0,
+        "INVALID": 0,
+        "DOWNLOADED": 0,
+        "SKIPPED_EXISTS": 0,
+        "BLOCKED": 0,
+        "ERROR": 0,
+    }
+    for item in results:
+        counts[item.status] = counts.get(item.status, 0) + 1
+    return counts
+
+
+def save_batch_report_csv(results: list[BatchItemResult], output_dir: Path) -> Path:
+    """Guarda un reporte CSV en output_dir con el resumen de qué se pudo y qué no."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    report_path = (output_dir / f"resumen_lote_{stamp}.csv").resolve()
+    if not report_path.is_relative_to(output_dir.resolve()):
+        raise ValueError("Ruta de reporte inválida fuera de la carpeta de salida.")
+
+    with report_path.open("w", newline="", encoding="utf-8-sig") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["doi", "estado", "titulo", "anio", "licencia", "fuente", "archivo", "detalle"])
+        for item in results:
+            writer.writerow(
+                [
+                    item.normalized_doi or item.raw_input,
+                    item.status,
+                    item.title,
+                    item.year,
+                    item.license_name,
+                    item.source,
+                    item.file_path,
+                    item.detail,
+                ]
+            )
+    return report_path

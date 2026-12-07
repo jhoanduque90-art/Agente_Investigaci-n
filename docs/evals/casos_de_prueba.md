@@ -17,4 +17,4 @@
 
 | Fecha | Modelo / Entorno | Casos pasados | Fallos | Notas |
 | :--- | :--- | :---: | :---: | :--- |
-| 2026-12-07 | Simulado (`MockLLM` + `httpx.MockTransport`) | 9 / 9 (`pytest`) | 0 | Cubre `EVAL-01` a `EVAL-08` (validación DOI, Unpaywall, respaldo OpenAlex, cerrado, Zero Trust, idempotencia, rechazo no-PDF). |
+| 2026-12-07 | Simulado (`MockLLM` + `httpx.MockTransport`) | 11 / 11 (`pytest`) | 0 | Cubre `EVAL-01` a `EVAL-08` + validación, descarga y reporte CSV por lotes (`test_batch.py`). |

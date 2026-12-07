@@ -27,15 +27,18 @@
    - `OUTPUT_DIR`: carpeta donde se guardarán los PDFs (por defecto `output`).
 
 3. **Ejecutar el agente**:
-   ```powershell
-   python main.py
-   ```
+   - **Interfaz Web para lotes (recomendada para varios DOIs)**:
+     ```powershell
+     streamlit run app.py
+     ```
+   - **Terminal (CLI conversacional)**:
+     ```powershell
+     python main.py
+     ```
 
 ## 3. Uso básico
-- Pega uno o varios DOIs (por ejemplo `10.1371/journal.pone.0000001` o `https://doi.org/10.1371/journal.pone.0000001`).
-- El agente validará cuáles son Open Access y te mostrará título, año y licencia.
-- Si quieres descargarlos, responde **`sí`** o **`confirmo`**.
-- Comandos útiles en la terminal: `/nuevo` (limpia el historial), `/salir` (cierra el programa).
+- **En la web (`app.py`)**: pega una lista de DOIs (o sube un `.txt`/`.csv`), haz clic en **1. Validar Open Access**, revisa la tabla y pulsa **2. Confirmar y descargar**. Al final verás el resumen exacto y podrás descargar el archivo `resumen_lote_*.csv` (también guardado en `output/`).
+- **En la terminal (`main.py`)**: pega uno o varios DOIs, espera la validación y responde **`sí`** o **`confirmo`** para descargar. Comandos útiles: `/nuevo`, `/salir`.
 
 ## 4. Problemas comunes
 - **Error `Falta GEMINI_API_KEY en .env`**: asegúrate de haber copiado `.env.example` a `.env` y pegado tu clave sin comillas extra.

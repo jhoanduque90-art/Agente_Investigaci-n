@@ -2,6 +2,13 @@
 
 Todos los cambios relevantes de código, **prompt** y **modelo** se registran aquí.
 
+## [0.2.0] - 2026-12-07
+
+### Añadido
+- Interfaz web local con **Streamlit** (`app.py`) para pegar múltiples DOIs o subir archivos `.txt`/`.csv`, validar en tabla, confirmar visualmente antes de descargar y descargar un reporte CSV.
+- Procesamiento por lotes determinista en `src/agente_investigacion/doi_tools.py` (`check_batch`, `download_batch`, `extract_candidates_from_text`, `summarize_batch_results`, `save_batch_report_csv`).
+- [ADR-002](docs/decisiones/ADR-002-front-web-y-lotes.md) y pruebas simuladas de lotes en `tests/test_batch.py`.
+
 ## [0.1.0] - 2026-12-07
 
 ### Añadido
