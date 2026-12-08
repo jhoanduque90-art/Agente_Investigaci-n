@@ -27,8 +27,21 @@ class ArticleMetadata:
     first_author: str
     oa_status: str
     license_name: str
-    pdf_url: str | None
+    pdf_urls: list[str]
+    landing_url: str | None
     source: str
+
+    @property
+    def pdf_url(self) -> str | None:
+        """Primer enlace directo a PDF si existe."""
+        return self.pdf_urls[0] if self.pdf_urls else None
+
+    @property
+    def open_url(self) -> str:
+        """Enlace web legal para abrir manualmente en el navegador cuando es Open Access."""
+        if not self.is_oa:
+            return ""
+        return self.landing_url or (self.pdf_urls[0] if self.pdf_urls else f"https://doi.org/{self.doi}")
 
 
 def normalize_doi(raw_doi: str) -> str | None:
@@ -120,7 +133,44 @@ class ResearchToolkit:
         data: dict[str, Any] = resp.json()
 
         best_oa = data.get("best_oa_location") or {}
-        pdf_url = best_oa.get("url_for_pdf")
+        oa_locations = data.get("oa_locations") or []
+
+        # Recolectar todos los mirrors con PDF directo (priorizando best_oa y luego repositorios)
+        pdf_urls: list[str] = []
+        best_pdf = best_oa.get("url_for_pdf")
+        if best_pdf:
+            pdf_urls.append(best_pdf)
+
+        repo_pdfs = [
+            loc.get("url_for_pdf")
+            for loc in oa_locations
+            if isinstance(loc, dict) and loc.get("url_for_pdf") and loc.get("host_type") == "repository"
+        ]
+        other_pdfs = [
+            loc.get("url_for_pdf")
+            for loc in oa_locations
+            if isinstance(loc, dict) and loc.get("url_for_pdf") and loc.get("host_type") != "repository"
+        ]
+        for candidate in repo_pdfs + other_pdfs:
+            if candidate and candidate not in pdf_urls:
+                pdf_urls.append(candidate)
+
+        is_oa = bool(data.get("is_oa", False))
+        landing_url = (
+            best_oa.get("url_for_landing_page")
+            or best_oa.get("url")
+            or next(
+                (
+                    loc.get("url_for_landing_page") or loc.get("url")
+                    for loc in oa_locations
+                    if isinstance(loc, dict) and (loc.get("url_for_landing_page") or loc.get("url"))
+                ),
+                None,
+            )
+        )
+        if is_oa and not landing_url:
+            landing_url = f"https://doi.org/{doi}"
+
         authors = data.get("z_authors") or []
         first_author = "autor"
         if authors and isinstance(authors[0], dict):
@@ -128,13 +178,14 @@ class ResearchToolkit:
 
         return ArticleMetadata(
             doi=doi,
-            is_oa=bool(data.get("is_oa", False)) and bool(pdf_url),
+            is_oa=is_oa,
             title=data.get("title") or "Sin título",
             year=str(data.get("year") or "sin_anio"),
             first_author=first_author,
             oa_status=str(data.get("oa_status") or "closed"),
             license_name=str(best_oa.get("license") or "desconocida"),
-            pdf_url=pdf_url,
+            pdf_urls=pdf_urls,
+            landing_url=landing_url,
             source="Unpaywall",
         )
 
@@ -149,7 +200,31 @@ class ResearchToolkit:
 
         oa_info = data.get("open_access") or {}
         best_loc = data.get("best_oa_location") or {}
-        pdf_url = best_loc.get("pdf_url") or oa_info.get("oa_url")
+        locations = data.get("locations") or []
+
+        # Solo guardar verdaderos enlaces a PDF (nunca confundir oa_url HTML con pdf_url)
+        pdf_urls: list[str] = []
+        if best_loc.get("pdf_url"):
+            pdf_urls.append(best_loc["pdf_url"])
+
+        for loc in locations:
+            if not isinstance(loc, dict):
+                continue
+            cand = loc.get("pdf_url")
+            if cand and cand not in pdf_urls:
+                source_info = loc.get("source") or {}
+                if source_info.get("type") == "repository":
+                    pdf_urls.insert(1 if pdf_urls else 0, cand)
+                else:
+                    pdf_urls.append(cand)
+
+        is_oa = bool(oa_info.get("is_oa", False)) or bool(pdf_urls)
+        landing_url = (
+            best_loc.get("landing_page_url")
+            or oa_info.get("oa_url")
+            or (f"https://doi.org/{doi}" if is_oa else None)
+        )
+
         authorships = data.get("authorships") or []
         first_author = "autor"
         if authorships and isinstance(authorships[0], dict):
@@ -160,18 +235,19 @@ class ResearchToolkit:
 
         return ArticleMetadata(
             doi=doi,
-            is_oa=bool(oa_info.get("is_oa", False)) and bool(pdf_url),
+            is_oa=is_oa,
             title=data.get("title") or "Sin título",
             year=str(data.get("publication_year") or "sin_anio"),
             first_author=first_author,
             oa_status=str(oa_info.get("oa_status") or "closed"),
             license_name=str(best_loc.get("license") or "desconocida"),
-            pdf_url=pdf_url,
+            pdf_urls=pdf_urls,
+            landing_url=landing_url,
             source="OpenAlex",
         )
 
     def check_open_access(self, doi: str) -> str:
-        """Verifica si un DOI existe y tiene versión Open Access legal en PDF.
+        """Verifica si un DOI existe y tiene versión Open Access legal (PDF o web).
 
         Args:
             doi: Identificador DOI del artículo (ej. "10.1371/journal.pone.0000001").
@@ -183,20 +259,45 @@ class ResearchToolkit:
         client, should_close = self._get_client()
         try:
             meta = self._query_unpaywall(client, normalized)
-            if meta is None or not meta.is_oa:
+            if meta is None or not meta.pdf_urls:
                 oa_meta = self._query_openalex(client, normalized)
-                if oa_meta is not None and (meta is None or oa_meta.is_oa):
-                    meta = oa_meta
+                if oa_meta is not None:
+                    if meta is None:
+                        meta = oa_meta
+                    else:
+                        merged_pdfs = list(meta.pdf_urls)
+                        for cand in oa_meta.pdf_urls:
+                            if cand not in merged_pdfs:
+                                merged_pdfs.append(cand)
+                        if oa_meta.is_oa and (not meta.is_oa or oa_meta.pdf_urls):
+                            meta = ArticleMetadata(
+                                doi=normalized,
+                                is_oa=True,
+                                title=meta.title if meta.title != "Sin título" else oa_meta.title,
+                                year=meta.year if meta.year != "sin_anio" else oa_meta.year,
+                                first_author=meta.first_author if meta.first_author != "autor" else oa_meta.first_author,
+                                oa_status=oa_meta.oa_status if meta.oa_status == "closed" else meta.oa_status,
+                                license_name=meta.license_name if meta.license_name != "desconocida" else oa_meta.license_name,
+                                pdf_urls=merged_pdfs,
+                                landing_url=meta.landing_url or oa_meta.landing_url,
+                                source=oa_meta.source if not meta.is_oa else f"{meta.source}+OpenAlex",
+                            )
 
             if meta is None:
                 return f"NO ENCONTRADO: El DOI '{normalized}' no se encontró en Unpaywall ni OpenAlex."
 
             self._verified_cache[normalized] = meta
-            if meta.is_oa and meta.pdf_url:
+            if meta.is_oa and meta.pdf_urls:
                 return (
                     f"OPEN ACCESS DISPONIBLE | DOI: {meta.doi} | Título: {meta.title} | "
                     f"Año: {meta.year} | Autor: {meta.first_author} | Estado: {meta.oa_status} | "
-                    f"Licencia: {meta.license_name} | Fuente: {meta.source}"
+                    f"Licencia: {meta.license_name} | Mirrors PDF: {len(meta.pdf_urls)} | Fuente: {meta.source}"
+                )
+            if meta.is_oa:
+                return (
+                    f"OPEN ACCESS SOLO WEB (sin PDF directo, abrir en navegador) | DOI: {meta.doi} | "
+                    f"Título: {meta.title} | Año: {meta.year} | Estado: {meta.oa_status} | "
+                    f"Licencia: {meta.license_name} | Enlace: {meta.open_url} | Fuente: {meta.source}"
                 )
             return (
                 f"NO OPEN ACCESS (cerrado o sin PDF directo) | DOI: {meta.doi} | "
@@ -209,8 +310,27 @@ class ResearchToolkit:
             if should_close:
                 client.close()
 
+    def _try_download_pdf_bytes(self, client: httpx.Client, url: str) -> tuple[bytes | None, str]:
+        """Intenta descargar un PDF válido desde una URL; retorna (bytes, motivo_error)."""
+        try:
+            resp = client.get(
+                url,
+                headers={"Accept": "application/pdf,application/octet-stream;q=0.9,*/*;q=0.8"},
+            )
+            resp.raise_for_status()
+            content = resp.content
+            content_type = resp.headers.get("content-type", "").lower()
+
+            if b"%PDF-" not in content[:1024]:
+                return None, f"no devolvió un PDF válido (Content-Type: {content_type or 'desconocido'})"
+            return content, ""
+        except httpx.HTTPStatusError as exc:
+            return None, f"HTTP {exc.response.status_code} en '{url}'"
+        except httpx.HTTPError as exc:
+            return None, f"error de red ({exc})"
+
     def download_open_access_pdf(self, doi: str, confirm_download: bool = False) -> str:
-        """Descarga el PDF de un artículo Open Access verificado en la carpeta de salida.
+        """Descarga el PDF de un artículo Open Access verificado probando mirrors disponibles.
 
         Args:
             doi: Identificador DOI previamente validado como Open Access.
@@ -233,7 +353,12 @@ class ResearchToolkit:
             if meta is None:
                 return f"RECHAZADO: No se pudo verificar el DOI '{normalized}'. Detalle: {check_result}"
 
-        if not meta.is_oa or not meta.pdf_url:
+        if not meta.is_oa or not meta.pdf_urls:
+            if meta.is_oa and meta.open_url:
+                return (
+                    f"RECHAZADO (solo versión web): '{normalized}' es Open Access pero no tiene "
+                    f"enlace PDF directo. Ábrelo en tu navegador: {meta.open_url}"
+                )
             return f"RECHAZADO: El artículo '{normalized}' no es Open Access o no tiene PDF legal."
 
         self.output_dir.mkdir(parents=True, exist_ok=True)
@@ -250,22 +375,41 @@ class ResearchToolkit:
 
         client, should_close = self._get_client()
         try:
-            resp = client.get(meta.pdf_url)
-            resp.raise_for_status()
-            content = resp.content
-            content_type = resp.headers.get("content-type", "").lower()
+            tried_urls: list[str] = []
+            last_reason = "sin enlaces disponibles"
 
-            if not content.startswith(b"%PDF-") and "application/pdf" not in content_type:
-                return (
-                    f"RECHAZADO: El enlace de '{normalized}' no devolvió un PDF válido "
-                    f"(Content-Type: {content_type or 'desconocido'})."
-                )
+            for candidate_url in list(meta.pdf_urls):
+                tried_urls.append(candidate_url)
+                pdf_bytes, reason = self._try_download_pdf_bytes(client, candidate_url)
+                if pdf_bytes is not None:
+                    target_path.write_bytes(pdf_bytes)
+                    size_kb = max(1, len(pdf_bytes) // 1024)
+                    return f"DESCARGADO OK: '{target_path}' ({size_kb} KB)."
+                last_reason = reason
 
-            target_path.write_bytes(content)
-            size_kb = max(1, len(content) // 1024)
-            return f"DESCARGADO OK: '{target_path}' ({size_kb} KB)."
-        except httpx.HTTPError as exc:
-            return f"ERROR DE DESCARGA para '{normalized}': {exc}"
+            # Si fallaron los mirrors iniciales (ej. 403 editorial), buscar mirrors extra en OpenAlex
+            if "OpenAlex" not in meta.source:
+                try:
+                    oa_meta = self._query_openalex(client, normalized)
+                except (httpx.HTTPError, ValueError):
+                    oa_meta = None
+
+                if oa_meta is not None:
+                    for extra_url in oa_meta.pdf_urls:
+                        if extra_url in tried_urls:
+                            continue
+                        tried_urls.append(extra_url)
+                        pdf_bytes, reason = self._try_download_pdf_bytes(client, extra_url)
+                        if pdf_bytes is not None:
+                            target_path.write_bytes(pdf_bytes)
+                            size_kb = max(1, len(pdf_bytes) // 1024)
+                            return f"DESCARGADO OK: '{target_path}' ({size_kb} KB, vía mirror alternativo)."
+                        last_reason = reason
+
+            manual_hint = f" Ábrelo manualmente en: {meta.open_url}" if meta.open_url else ""
+            if "no devolvió un PDF válido" in last_reason:
+                return f"RECHAZADO: El enlace de '{normalized}' {last_reason}.{manual_hint}"
+            return f"ERROR DE DESCARGA para '{normalized}': {last_reason}.{manual_hint}"
         finally:
             if should_close:
                 client.close()
@@ -337,6 +481,7 @@ class ResearchToolkit:
                     license_name=meta.license_name if meta else "",
                     source=meta.source if meta else "BibTeX",
                     detail=msg,
+                    open_url=meta.open_url if meta else "",
                 )
             )
 
@@ -362,6 +507,7 @@ class ResearchToolkit:
                     license_name=meta.license_name if meta else "",
                     source=meta.source if meta else "",
                     detail=msg,
+                    open_url=meta.open_url if meta else "",
                 )
             )
         return results
@@ -389,6 +535,8 @@ class ResearchToolkit:
                 file_path = msg.split("'", 2)[1] if "'" in msg else ""
             elif msg.startswith("BLOQUEADO POR SEGURIDAD"):
                 status = "BLOCKED"
+            elif meta and meta.is_oa and meta.open_url:
+                status = "MANUAL_BROWSER"
             else:
                 status = "ERROR"
 
@@ -404,6 +552,7 @@ class ResearchToolkit:
                     source=meta.source if meta else "",
                     detail=msg,
                     file_path=file_path,
+                    open_url=meta.open_url if meta else "",
                 )
             )
         return results
@@ -414,6 +563,8 @@ def _classify_check_message(normalized: str | None, msg: str) -> str:
         return "INVALID"
     if msg.startswith("OPEN ACCESS DISPONIBLE"):
         return "OPEN_ACCESS"
+    if msg.startswith("OPEN ACCESS SOLO WEB"):
+        return "OA_WEB_ONLY"
     if msg.startswith("NO OPEN ACCESS"):
         return "CLOSED"
     if msg.startswith("NO ENCONTRADO"):
@@ -446,6 +597,7 @@ class BatchItemResult:
     source: str = ""
     detail: str = ""
     file_path: str = ""
+    open_url: str = ""
 
 
 _BIB_HEADER_RE = re.compile(r"@([A-Za-z]+)\s*\{")
@@ -602,12 +754,14 @@ def summarize_batch_results(results: list[BatchItemResult]) -> dict[str, int]:
     counts: dict[str, int] = {
         "total": len(results),
         "OPEN_ACCESS": 0,
+        "OA_WEB_ONLY": 0,
         "CLOSED": 0,
         "NOT_FOUND": 0,
         "NO_DOI": 0,
         "INVALID": 0,
         "DOWNLOADED": 0,
         "SKIPPED_EXISTS": 0,
+        "MANUAL_BROWSER": 0,
         "BLOCKED": 0,
         "ERROR": 0,
     }
@@ -627,7 +781,18 @@ def save_batch_report_csv(results: list[BatchItemResult], output_dir: Path) -> P
     with report_path.open("w", newline="", encoding="utf-8-sig") as fh:
         writer = csv.writer(fh)
         writer.writerow(
-            ["clave_latex", "doi", "estado", "titulo", "anio", "licencia", "fuente", "archivo", "detalle"]
+            [
+                "clave_latex",
+                "doi",
+                "estado",
+                "enlace_oa",
+                "titulo",
+                "anio",
+                "licencia",
+                "fuente",
+                "archivo",
+                "detalle",
+            ]
         )
         for item in results:
             writer.writerow(
@@ -635,6 +800,7 @@ def save_batch_report_csv(results: list[BatchItemResult], output_dir: Path) -> P
                     item.cite_key,
                     item.normalized_doi or ("" if item.status == "NO_DOI" else item.raw_input),
                     item.status,
+                    item.open_url,
                     item.title,
                     item.year,
                     item.license_name,

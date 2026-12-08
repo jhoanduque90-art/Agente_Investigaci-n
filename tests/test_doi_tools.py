@@ -156,3 +156,127 @@ def test_download_rejects_non_pdf_payload(tmp_path: Path):
     res = toolkit.download_open_access_pdf(doi, confirm_download=True)
     assert "RECHAZADO" in res
     assert len(list(tmp_path.glob("*.pdf"))) == 0
+
+
+def test_download_falls_back_to_repository_mirror_on_403(tmp_path: Path):
+    """Si el servidor de la editorial devuelve 403, usa el mirror de repositorio en oa_locations."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.unpaywall.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "is_oa": True,
+                    "title": "Green OA Rescue Paper",
+                    "year": 2023,
+                    "oa_status": "hybrid",
+                    "z_authors": [{"family": "Winklehner"}],
+                    "best_oa_location": {
+                        "url_for_pdf": "https://publisher.example.com/blocked.pdf",
+                        "url_for_landing_page": "https://publisher.example.com/article",
+                        "host_type": "publisher",
+                        "license": "cc-by",
+                    },
+                    "oa_locations": [
+                        {
+                            "url_for_pdf": "https://publisher.example.com/blocked.pdf",
+                            "host_type": "publisher",
+                        },
+                        {
+                            "url_for_pdf": "https://hal.science/hal-0001/document.pdf",
+                            "host_type": "repository",
+                        },
+                    ],
+                },
+            )
+        if "publisher.example.com/blocked.pdf" in url:
+            return httpx.Response(403)
+        if "hal.science/hal-0001/document.pdf" in url:
+            return httpx.Response(200, content=b"%PDF-1.6\n%repo-copy", headers={"content-type": "application/pdf"})
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=_mock_transport(handler))
+    toolkit = ResearchToolkit(output_dir=tmp_path, unpaywall_email="test@example.com", http_client=client)
+
+    doi = "10.1016/j.procs.2022.01.366"
+    check = toolkit.check_open_access(doi)
+    assert "OPEN ACCESS DISPONIBLE" in check
+    assert "Mirrors PDF: 2" in check
+
+    toolkit.grant_download_confirmation([doi])
+    res = toolkit.download_open_access_pdf(doi, confirm_download=True)
+    assert "DESCARGADO OK" in res
+    assert len(list(tmp_path.glob("*.pdf"))) == 1
+
+
+def test_openalex_html_oa_url_classified_as_web_only(tmp_path: Path):
+    """Cuando OpenAlex solo tiene oa_url (landing HTML) sin pdf_url, se reporta como OA_WEB_ONLY."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.unpaywall.org" in url:
+            return httpx.Response(404)
+        return httpx.Response(
+            200,
+            json={
+                "title": "IEEE Web Only OA",
+                "publication_year": 2021,
+                "open_access": {
+                    "is_oa": True,
+                    "oa_status": "gold",
+                    "oa_url": "https://ieeexplore.ieee.org/document/9497700/",
+                },
+                "best_oa_location": {
+                    "pdf_url": None,
+                    "landing_page_url": "https://ieeexplore.ieee.org/document/9497700/",
+                    "license": "cc-by",
+                },
+                "locations": [],
+                "authorships": [{"author": {"display_name": "Yilun Wang"}}],
+            },
+        )
+
+    client = httpx.Client(transport=_mock_transport(handler))
+    toolkit = ResearchToolkit(output_dir=tmp_path, unpaywall_email="test@example.com", http_client=client)
+
+    batch = toolkit.check_batch("10.1109/ACCESS.2021.3096007")
+    assert len(batch) == 1
+    assert batch[0].status == "OA_WEB_ONLY"
+    assert batch[0].open_url == "https://ieeexplore.ieee.org/document/9497700/"
+
+
+def test_batch_marks_manual_browser_when_all_mirrors_403(tmp_path: Path):
+    """Si todos los mirrors PDF devuelven 403, el lote queda en MANUAL_BROWSER con enlace clicable."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.unpaywall.org" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "is_oa": True,
+                    "title": "Strict Anti-Bot OA",
+                    "year": 2022,
+                    "oa_status": "gold",
+                    "z_authors": [{"family": "Amjad"}],
+                    "best_oa_location": {
+                        "url_for_pdf": "https://downloads.hindawi.com/9270802.pdf",
+                        "url_for_landing_page": "https://www.hindawi.com/journals/mpe/2018/9270802/",
+                        "license": "cc-by",
+                    },
+                },
+            )
+        if "api.openalex.org" in url:
+            return httpx.Response(404)
+        return httpx.Response(403)
+
+    client = httpx.Client(transport=_mock_transport(handler))
+    toolkit = ResearchToolkit(output_dir=tmp_path, unpaywall_email="test@example.com", http_client=client)
+
+    doi = "10.1155/2018/9270802"
+    toolkit.check_batch(doi)
+    toolkit.grant_download_confirmation([doi])
+    dl = toolkit.download_batch([doi], confirm_download=True)
+    assert dl[0].status == "MANUAL_BROWSER"
+    assert dl[0].open_url == "https://www.hindawi.com/journals/mpe/2018/9270802/"

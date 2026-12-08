@@ -2,6 +2,15 @@
 
 Todos los cambios relevantes de código, **prompt** y **modelo** se registran aquí.
 
+## [0.4.0] - 2026-12-08
+
+### Corregido
+- En OpenAlex ya no se usa `open_access.oa_url` (página HTML) como si fuera `pdf_url`; ahora las referencias Open Access sin PDF directo se clasifican como **`OA_WEB_ONLY`** (`🌐 OA solo web`) con su enlace directo.
+
+### Añadido
+- **Respaldo multi-mirror ante bloqueos `403`**: `doi_tools.py` ahora recolecta todas las ubicaciones PDF (`oa_locations` en Unpaywall y `locations` en OpenAlex, priorizando repositorios institucionales/arXiv/HAL cuando el servidor de la editorial bloquea con `403 Forbidden`).
+- **Columna y panel de enlaces clicables (`Enlace OA` / `enlace_oa`)** en `app.py` y en el CSV exportado para abrir en 1 clic desde el navegador los artículos con protección anti-bot (`MANUAL_BROWSER`) o visor web (`OA_WEB_ONLY`).
+
 ## [0.3.0] - 2026-12-07
 
 ### Añadido
